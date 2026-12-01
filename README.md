@@ -106,6 +106,9 @@ next search. With strict scoring on:
   queries come from those documents alone. Hidden and restricted documents never change a score, so ranking by
   rarity stays but says nothing about them. Scores of open documents equal the scores in an index that holds
   the open documents and nothing else.
+- Field lengths are read from the stored length norms, which keep lengths up to 39 terms exactly and round longer
+  ones down by up to 6%. For longer fields the average length, and so the scores, can differ slightly from such
+  an index.
 - Which documents match does not change. Vector scores do not use these statistics and are untouched.
 - A term that no open document contains counts as contained in one document, so a restricted page the caller can
   read still scores for it.
