@@ -6,6 +6,7 @@ import java.util.List;
 
 import org.junit.jupiter.api.Test;
 import org.opensearch.index.query.BoolQueryBuilder;
+import org.opensearch.index.query.ExistsQueryBuilder;
 import org.opensearch.index.query.MatchAllQueryBuilder;
 import org.opensearch.index.query.NestedQueryBuilder;
 import org.opensearch.index.query.QueryBuilder;
@@ -47,6 +48,24 @@ class AclQueriesTest {
 
         assertThat(access.filter()).isEmpty();
         assertThat(access.mustNot()).singleElement().isInstanceOf(MatchAllQueryBuilder.class);
+    }
+
+    @Test
+    void openToAllIsTheAccessOfThePublicKeysWithoutAnyDeny() {
+        BoolQueryBuilder open = (BoolQueryBuilder) AclQueries.openToAll(FIELDS, List.of("public:public"));
+        BoolQueryBuilder access = (BoolQueryBuilder) AclQueries.access(FIELDS, List.of("public:public"));
+
+        assertThat(open.filter()).isEqualTo(access.filter());
+        assertThat(open.mustNot()).startsWith(access.mustNot().toArray(new QueryBuilder[0])).hasSize(3);
+        assertThat(((ExistsQueryBuilder) open.mustNot().get(2)).fieldName()).isEqualTo("acl_deny");
+    }
+
+    @Test
+    void openToAllMatchesNothingWithoutPublicKeys() {
+        BoolQueryBuilder open = (BoolQueryBuilder) AclQueries.openToAll(FIELDS, List.of());
+
+        assertThat(open.filter()).isEmpty();
+        assertThat(open.mustNot()).first().isInstanceOf(MatchAllQueryBuilder.class);
     }
 
     @Test

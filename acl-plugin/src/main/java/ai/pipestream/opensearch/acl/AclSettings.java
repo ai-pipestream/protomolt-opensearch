@@ -1,6 +1,7 @@
 package ai.pipestream.opensearch.acl;
 
 import java.util.List;
+import java.util.function.Function;
 
 import org.opensearch.common.settings.Setting;
 import org.opensearch.common.settings.Setting.Property;
@@ -44,6 +45,19 @@ public final class AclSettings {
     public static final Setting<Long> PRINCIPALS_CACHE_MAX_ENTRIES = Setting.longSetting(
             "protomolt.acl.principals.cache_max_entries", 100_000L, 0L, Property.NodeScope);
 
+    /** Scores on the index use term statistics of the documents open to everyone only. Can be changed at any time. */
+    public static final Setting<Boolean> INDEX_STRICT_SCORING = Setting.boolSetting(
+            "index.protomolt.acl.strict_scoring.enabled", false, Property.IndexScope, Property.Dynamic);
+
+    /** Principal keys that every caller of the index holds. Can be changed at any time. */
+    public static final Setting<List<String>> INDEX_PUBLIC_KEYS = Setting.listSetting(
+            "index.protomolt.acl.strict_scoring.public_keys", List.of("public:public"), Function.identity(),
+            Property.IndexScope, Property.Dynamic);
+
+    /** How many per-segment term counts a node keeps for strict scoring; zero counts on every search. */
+    public static final Setting<Long> STRICT_SCORING_CACHE_MAX_TERMS = Setting.longSetting(
+            "protomolt.acl.strict_scoring.cache_max_terms", 100_000L, 0L, Property.NodeScope);
+
     private AclSettings() {
     }
 
@@ -54,7 +68,8 @@ public final class AclSettings {
      */
     public static List<Setting<?>> all() {
         return List.of(INDEX_ACL_ENABLED, ALLOW_FIELD, DENY_FIELD, GATES_FIELD, GATE_ALLOW_FIELD, COMPLETE_FIELD,
-                PRINCIPALS_CACHE_TTL, PRINCIPALS_CACHE_MAX_ENTRIES);
+                PRINCIPALS_CACHE_TTL, PRINCIPALS_CACHE_MAX_ENTRIES, INDEX_STRICT_SCORING, INDEX_PUBLIC_KEYS,
+                STRICT_SCORING_CACHE_MAX_TERMS);
     }
 
     /**
