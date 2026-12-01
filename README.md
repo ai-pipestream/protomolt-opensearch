@@ -63,8 +63,17 @@ default); a search by a caller over that limit fails with 400 and returns nothin
   request are not filtered.
 - When the plugin cannot tell which indices a search reaches (for example cross-cluster searches), every index in it
   is filtered.
-- `suggest`, `global` aggregations, `significant_text` aggregations and `explain: true` are rejected on protected
-  indices.
+- These are rejected on protected indices, wherever they sit in the search body (query, `post_filter`, rescore,
+  aggregations, a `wrapper` query), because each shows statistics or terms of documents the caller may not read:
+  - `suggest`, `global` aggregations and `significant_text` aggregations;
+  - `explain: true`, also inside `top_hits` and `inner_hits`;
+  - `profile: true`, which prints the terms a prefix, wildcard or fuzzy query expands to;
+  - `more_like_this`, which picks its terms by how many documents hold them (its `min_doc_freq` and
+    `max_doc_freq` turn a search into an exact count);
+  - score scripts that call `totalTermFreq` or `sumTotalTermFreq`, inline or stored;
+  - a search pipeline written into the request body (`search_pipeline` as an object). It runs after the plugin's
+    check and its script processor can switch `explain` on. Pipelines stored by an administrator and named in the
+    request are kept; do not let one of them turn on `explain` or `profile` for protected indices.
 - `significant_terms` aggregations get the access filter added to their background filter, so background counts only
   cover documents the caller can read.
 - get, mget and term vectors return a document the caller may not read as not found. The ACL fields are read with an
@@ -72,23 +81,62 @@ default); a search by a caller over that limit fails with 400 and returns nothin
 - The explain API, term statistics, field statistics (term vectors need `"field_statistics": false`), artificial
   documents and multi term vectors are rejected on protected indices.
 
-### What index statistics still show
+### Strict scoring
 
-Lucene keeps term statistics per shard, for every document in it. The plugin filters which documents match, not the
-statistics, so:
+Lucene keeps term statistics per shard, for every document in it. The access filter decides which documents match,
+not which documents are counted. So by default, as in stock OpenSearch and with built-in document-level security,
+keyword (BM25) scores are computed from all documents of the shard, hidden ones included. For a term in a
+document the caller can read, the score shows roughly how many hidden documents also contain it, and hidden
+documents can reorder the results. In `StrictScoringIT`, with 60 hidden documents holding `budget` the score of
+the same readable page drops from 0.439 to 0.045, and `holiday plan` ranks the pages in a different order.
 
-- Scores (BM25 idf and length norms) are computed from all documents of the shard. For a term that occurs in a
-  document the caller can read, the score shows roughly how many hidden documents also contain it. In
-  `ScoreStatisticsIT`, one readable document scores 0.1308 for `budget` alone in an index and 0.0035 next to 50
-  hidden documents containing `budget`. Built-in document-level security shows the same shift.
-- A term that occurs in no readable document adds nothing to any score, so its use in hidden documents cannot be
-  probed through scores.
+Strict scoring closes this. It is a per-index option, off by default:
+
+| Index setting | Default | Meaning |
+| --- | --- | --- |
+| `index.protomolt.acl.strict_scoring.enabled` | `false` | Count term statistics over the documents open to everyone only. |
+| `index.protomolt.acl.strict_scoring.public_keys` | `["public:public"]` | Principal keys that every caller of the index holds. |
+
+Both can be set when the index is created and changed later with the index settings API; a change applies to the
+next search. With strict scoring on:
+
+- A document counts for statistics when it is open to everyone: `acl_complete` is true, `acl_allow` holds one of
+  the public keys, `acl_deny` is empty and every gate holds a public key. Its nested documents count with it.
+- Document frequencies, document counts and average field lengths of the caller's query and of `rescore`
+  queries come from those documents alone. Hidden and restricted documents never change a score, so ranking by
+  rarity stays but says nothing about them. Scores of open documents equal the scores in an index that holds
+  the open documents and nothing else.
+- Which documents match does not change. Vector scores do not use these statistics and are untouched.
+- A term that no open document contains counts as contained in one document, so a restricted page the caller can
+  read still scores for it.
+- Statistics are counted per shard. `dfs_query_then_fetch` runs but does not combine them across shards.
+- `cross_fields` and fuzzy matching weigh each term by its own count instead of blending counts across fields or
+  spellings.
+- `inner_hits` of nested queries, `include_named_queries_score` and rescorers other than `query` are rejected,
+  because their scores are computed outside the wrapped query. `inner_hits` of `collapse` are kept.
+- In a search over several indices each index follows its own setting; the rejections above apply when any of
+  them is strict.
+
+Ranking is only as good as the open documents are representative: in an index with few or no open documents every
+term weighs about the same. List in `public_keys` only keys that every caller holds, for example the key of all
+licensed users of the source system. A key that some callers lack would let documents they cannot read into the
+statistics.
+
+The count costs a pass over the postings of each query term the first time a segment sees it. Each node keeps the
+open documents of every segment and up to `protomolt.acl.strict_scoring.cache_max_terms` term counts (node
+setting, default `100000`; `0` keeps none). On 20,000 generated documents the median search took 4 ms by default,
+9 ms on the first strict run and 5 ms repeated.
+
+### What statistics still show
+
+- Without strict scoring, scores carry the shard-wide statistics described above.
+- A term that occurs in no readable document adds nothing to any score, with or without strict scoring.
 - Built-in document-level security also shows hidden documents in `significant_terms` and `significant_text`
-  background counts (`bg_count` 51 for 1 readable document in the same test). The plugin does not.
-
-Ways to remove the score signal, none of them built yet: keep each security domain (for example a Confluence space or
-SharePoint site) in its own index or shard so statistics only cover documents with the same readers; or score
-protected indices without term statistics (constant score), at the cost of relevance ranking.
+  background counts (`bg_count` 51 for 1 readable document in `ScoreStatisticsIT`). The plugin does not.
+- The term dictionary is shared. A prefix, wildcard or fuzzy query expands over terms of hidden documents too, up
+  to its expansion limit; the expanded terms are never returned.
+- Scripts are checked for the two Painless score functions only. A script engine added by another plugin could
+  read statistics its own way, and pipelines stored by an administrator are not inspected.
 
 ### Build and test
 
@@ -114,6 +162,11 @@ Builds the plugin zip into `acl-plugin/build/distributions/`, runs the unit test
   `acl-plugin/build/reports/acl-scale/timings.txt`.
 - `ScoreStatisticsIT` checks the statistics rules above and records the numbers to
   `acl-plugin/build/reports/acl-scale/score-statistics.txt`.
+- `StrictScoringIT` checks strict scoring: 17 query shapes (match, phrase, multi field, nested, function and script
+  score, rescore, fuzzy and others) score the same with 3 and with 60 hidden documents, open documents score as in
+  an index of the open documents alone (also on 20,000 generated documents), the setting can be switched on an
+  existing index, and every request listed under Searches is refused. It records the numbers to
+  `acl-plugin/build/reports/acl-scale/strict-scoring.txt`.
 - `DlsComparisonIT` runs the same documents through the plugin and through built-in document-level security (a terms
   lookup into a principals index) and records where they differ. Docker is required. Any compiler, javadoc or Gradle deprecation
 warning fails the build.

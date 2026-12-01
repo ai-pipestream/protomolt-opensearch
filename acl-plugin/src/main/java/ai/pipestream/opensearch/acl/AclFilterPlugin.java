@@ -15,6 +15,9 @@ import org.opensearch.core.action.ActionResponse;
 import org.opensearch.identity.PluginSubject;
 import org.opensearch.indices.SystemIndexDescriptor;
 import org.opensearch.plugins.IdentityAwarePlugin;
+import org.opensearch.plugins.SearchPlugin;
+import org.opensearch.action.admin.cluster.storedscripts.GetStoredScriptRequest;
+import org.opensearch.script.StoredScriptSource;
 import org.opensearch.plugins.SystemIndexPlugin;
 import org.opensearch.rest.RestController;
 import org.opensearch.rest.RestHandler;
@@ -35,14 +38,17 @@ import org.opensearch.transport.client.Client;
 import org.opensearch.watcher.ResourceWatcherService;
 
 /**
- * Registers the ACL settings, the search and document read filters, and the principal store with its system index
- * and put action.
+ * Registers the ACL settings, the search and document read filters, the strict scoring query, and the principal
+ * store with its system index and put action.
  */
-public class AclFilterPlugin extends Plugin implements ActionPlugin, SystemIndexPlugin, IdentityAwarePlugin {
+public class AclFilterPlugin extends Plugin
+        implements ActionPlugin, SearchPlugin, SystemIndexPlugin, IdentityAwarePlugin {
 
     private final SetOnce<ClusterService> clusterService = new SetOnce<>();
     private final SetOnce<ThreadPool> threadPool = new SetOnce<>();
     private final SetOnce<Client> client = new SetOnce<>();
+    private final SetOnce<ScriptService> scriptService = new SetOnce<>();
+    private final StrictScoring scoring;
     private final AclFields fields;
     private final PrincipalStore store;
     private final CallerPrincipalResolver principals;
@@ -54,6 +60,7 @@ public class AclFilterPlugin extends Plugin implements ActionPlugin, SystemIndex
      */
     public AclFilterPlugin(Settings settings) {
         this.fields = AclSettings.fields(settings);
+        this.scoring = new StrictScoring(settings);
         this.store = new PrincipalStore(client::get, () -> threadPool.get().getThreadContext(), settings);
         this.principals = new CallerPrincipalResolver(() -> threadPool.get().getThreadContext(), store);
     }
@@ -86,6 +93,20 @@ public class AclFilterPlugin extends Plugin implements ActionPlugin, SystemIndex
     }
 
     @Override
+    public List<QuerySpec<?>> getQueries() {
+        return List.of(new QuerySpec<>(
+                PublicStatisticsQueryBuilder.NAME,
+                in -> new PublicStatisticsQueryBuilder(in, scoring),
+                parser -> PublicStatisticsQueryBuilder.fromXContent(parser, scoring)));
+    }
+
+    private String storedScript(String id) {
+        StoredScriptSource script =
+                scriptService.get().getStoredScript(clusterService.get().state(), new GetStoredScriptRequest(id));
+        return script == null ? null : script.getSource();
+    }
+
+    @Override
     public List<Setting<?>> getSettings() {
         return AclSettings.all();
     }
@@ -106,6 +127,7 @@ public class AclFilterPlugin extends Plugin implements ActionPlugin, SystemIndex
         this.clusterService.set(clusterService);
         this.threadPool.set(threadPool);
         this.client.set(client);
+        this.scriptService.set(scriptService);
         return List.of(store);
     }
 
@@ -115,7 +137,9 @@ public class AclFilterPlugin extends Plugin implements ActionPlugin, SystemIndex
                 new AclSearchFilter(
                         () -> clusterService.get().state(),
                         principals,
-                        fields),
+                        fields,
+                        scoring,
+                        this::storedScript),
                 new AclDocumentReadFilter(
                         () -> clusterService.get().state(),
                         () -> threadPool.get().getThreadContext(),

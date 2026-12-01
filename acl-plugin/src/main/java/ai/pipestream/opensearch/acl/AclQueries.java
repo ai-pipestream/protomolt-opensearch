@@ -25,6 +25,22 @@ public final class AclQueries {
      * @return the access query
      */
     public static QueryBuilder access(AclFields fields, Collection<String> principals) {
+        return accessFor(fields, principals);
+    }
+
+    /**
+     * Builds the query for documents every caller may read: the access query for the keys all callers hold, limited
+     * to documents that refuse nobody.
+     *
+     * @param fields the ACL field names
+     * @param publicKeys the principal keys every caller holds
+     * @return the query
+     */
+    public static QueryBuilder openToAll(AclFields fields, Collection<String> publicKeys) {
+        return accessFor(fields, publicKeys).mustNot(QueryBuilders.existsQuery(fields.deny()));
+    }
+
+    private static BoolQueryBuilder accessFor(AclFields fields, Collection<String> principals) {
         if (principals.isEmpty()) {
             return QueryBuilders.boolQuery().mustNot(QueryBuilders.matchAllQuery());
         }

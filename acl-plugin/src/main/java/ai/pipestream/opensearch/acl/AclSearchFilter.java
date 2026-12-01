@@ -1,8 +1,10 @@
 package ai.pipestream.opensearch.acl;
 
 import java.util.ArrayList;
+import java.io.IOException;
 import java.util.Collection;
 import java.util.List;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 import org.opensearch.OpenSearchStatusException;
@@ -25,11 +27,15 @@ import org.opensearch.search.aggregations.bucket.global.GlobalAggregationBuilder
 import org.opensearch.search.aggregations.bucket.terms.SignificantTermsAggregationBuilder;
 import org.opensearch.search.aggregations.bucket.terms.SignificantTextAggregationBuilder;
 import org.opensearch.search.builder.SearchSourceBuilder;
+import org.opensearch.search.rescore.QueryRescorerBuilder;
+import org.opensearch.search.rescore.RescorerBuilder;
 import org.opensearch.tasks.Task;
 
 /**
  * Adds the ACL access query to every search that reaches an ACL protected index, and to the background filter of
- * significant terms aggregations. Explain, suggest, global and significant text aggregations are refused.
+ * significant terms aggregations. Requests that show statistics or terms of documents the caller may not read are
+ * refused. When an index of the search has strict scoring on, the caller's query and rescore queries are wrapped so
+ * that they score with statistics of the documents open to everyone.
  */
 public final class AclSearchFilter implements ActionFilter {
 
@@ -39,6 +45,8 @@ public final class AclSearchFilter implements ActionFilter {
     private final Supplier<ClusterState> clusterState;
     private final CallerPrincipalResolver principals;
     private final AclFields fields;
+    private final StrictScoring scoring;
+    private final Function<String, String> storedScripts;
 
     /**
      * Creates the filter.
@@ -46,11 +54,20 @@ public final class AclSearchFilter implements ActionFilter {
      * @param clusterState supplies the current cluster state
      * @param principals resolves the caller's principal keys
      * @param fields the ACL field names
+     * @param scoring the node's strict scoring support
+     * @param storedScripts returns the source of a stored script by id, or null when there is none
      */
-    public AclSearchFilter(Supplier<ClusterState> clusterState, CallerPrincipalResolver principals, AclFields fields) {
+    public AclSearchFilter(
+            Supplier<ClusterState> clusterState,
+            CallerPrincipalResolver principals,
+            AclFields fields,
+            StrictScoring scoring,
+            Function<String, String> storedScripts) {
         this.clusterState = clusterState;
         this.principals = principals;
         this.fields = fields;
+        this.scoring = scoring;
+        this.storedScripts = storedScripts;
     }
 
     @Override
@@ -76,7 +93,13 @@ public final class AclSearchFilter implements ActionFilter {
             return;
         }
         SearchSourceBuilder source = searchRequest.source() == null ? new SearchSourceBuilder() : searchRequest.source();
-        String rejection = unsupported(source);
+        String rejection;
+        try {
+            rejection = unsupported(source, scope.strict());
+        } catch (IOException e) {
+            listener.onFailure(e);
+            return;
+        }
         if (rejection != null) {
             listener.onFailure(new OpenSearchStatusException(rejection, RestStatus.BAD_REQUEST));
             return;
@@ -85,7 +108,12 @@ public final class AclSearchFilter implements ActionFilter {
             QueryBuilder access = scope.protectedIndices() == null
                     ? AclQueries.access(fields, keys)
                     : AclQueries.accessForIndices(fields, keys, scope.protectedIndices());
-            source.query(AclQueries.restrict(source.query(), access));
+            QueryBuilder scored = source.query();
+            if (scope.strict()) {
+                scored = scored == null ? null : new PublicStatisticsQueryBuilder(scored, scoring);
+                limitRescorers(source);
+            }
+            source.query(AclQueries.restrict(scored, access));
             if (source.aggregations() != null) {
                 limitBackgrounds(source.aggregations().getAggregatorFactories(), access);
             }
@@ -100,13 +128,36 @@ public final class AclSearchFilter implements ActionFilter {
         }
         ClusterState state = clusterState.get();
         List<String> protectedIndices = new ArrayList<>();
+        boolean strict = false;
         for (String name : known.local().namesOfIndices(state)) {
             IndexMetadata index = state.metadata().index(name);
             if (index != null && AclSettings.INDEX_ACL_ENABLED.get(index.getSettings())) {
                 protectedIndices.add(name);
+                strict = strict || AclSettings.INDEX_STRICT_SCORING.get(index.getSettings());
             }
         }
-        return protectedIndices.isEmpty() ? Scope.NONE : new Scope(protectedIndices);
+        return protectedIndices.isEmpty() ? Scope.NONE : new Scope(protectedIndices, strict);
+    }
+
+    private void limitRescorers(SearchSourceBuilder source) {
+        if (source.rescores() == null) {
+            return;
+        }
+        List<RescorerBuilder<?>> rescorers = new ArrayList<>();
+        for (RescorerBuilder<?> rescorer : source.rescores()) {
+            QueryRescorerBuilder query = (QueryRescorerBuilder) rescorer;
+            QueryRescorerBuilder limited = new QueryRescorerBuilder(
+                    new PublicStatisticsQueryBuilder(query.getRescoreQuery(), scoring))
+                    .setQueryWeight(query.getQueryWeight())
+                    .setRescoreQueryWeight(query.getRescoreQueryWeight())
+                    .setScoreMode(query.getScoreMode());
+            if (query.windowSize() != null) {
+                limited.windowSize(query.windowSize());
+            }
+            rescorers.add(limited);
+        }
+        source.clearRescorers();
+        rescorers.forEach(source::addRescorer);
     }
 
     private static void limitBackgrounds(Collection<AggregationBuilder> aggregations, QueryBuilder access) {
@@ -118,10 +169,7 @@ public final class AclSearchFilter implements ActionFilter {
         }
     }
 
-    private static String unsupported(SearchSourceBuilder source) {
-        if (Boolean.TRUE.equals(source.explain())) {
-            return "explain is not supported on ACL protected indices";
-        }
+    private String unsupported(SearchSourceBuilder source, boolean strict) throws IOException {
         if (source.suggest() != null) {
             return "suggest is not supported on ACL protected indices";
         }
@@ -135,7 +183,14 @@ public final class AclSearchFilter implements ActionFilter {
                 return "significant text aggregations are not supported on ACL protected indices";
             }
         }
-        return null;
+        if (strict && source.rescores() != null) {
+            for (RescorerBuilder<?> rescorer : source.rescores()) {
+                if (rescorer instanceof QueryRescorerBuilder == false) {
+                    return "only query rescorers are supported with strict scoring";
+                }
+            }
+        }
+        return SearchSourceInspector.rejection(source, strict, storedScripts);
     }
 
     private static boolean containsSignificantText(Collection<AggregationBuilder> aggregations) {
@@ -152,11 +207,12 @@ public final class AclSearchFilter implements ActionFilter {
      * Which indices of a search are protected.
      *
      * @param protectedIndices concrete protected index names, or null when every index is treated as protected
+     * @param strict whether a protected index of the search has, or may have, strict scoring on
      */
-    private record Scope(List<String> protectedIndices) {
+    private record Scope(List<String> protectedIndices, boolean strict) {
 
-        static final Scope ALL = new Scope(null);
-        static final Scope NONE = new Scope(List.of());
+        static final Scope ALL = new Scope(null, true);
+        static final Scope NONE = new Scope(List.of(), false);
 
         boolean unprotected() {
             return protectedIndices != null && protectedIndices.isEmpty();
