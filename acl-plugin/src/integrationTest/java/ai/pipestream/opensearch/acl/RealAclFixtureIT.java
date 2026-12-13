@@ -33,11 +33,11 @@ abstract class RealAclFixtureIT {
             {
               "settings": { "index.protomolt.acl.enabled": %s, "number_of_replicas": 0 },
               "mappings": { "properties": {
-                "acl_allow": { "type": "keyword" },
-                "acl_deny": { "type": "keyword" },
+                "acl_allow": { "type": "keyword", "normalizer": "lowercase" },
+                "acl_deny": { "type": "keyword", "normalizer": "lowercase" },
                 "acl_complete": { "type": "boolean" },
                 "acl_gates": { "type": "nested", "properties": {
-                  "source": { "type": "keyword" }, "allow": { "type": "keyword" } } }
+                  "source": { "type": "keyword" }, "allow": { "type": "keyword", "normalizer": "lowercase" } } }
               } }
             }
             """;

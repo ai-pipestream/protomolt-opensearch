@@ -9,6 +9,7 @@ import java.util.function.Supplier;
 
 import org.opensearch.OpenSearchStatusException;
 import org.opensearch.action.ActionRequest;
+import org.opensearch.action.admin.indices.validate.query.ValidateQueryAction;
 import org.opensearch.action.explain.ExplainAction;
 import org.opensearch.action.get.GetAction;
 import org.opensearch.action.get.GetRequest;
@@ -94,11 +95,16 @@ public final class AclDocumentReadFilter implements ActionFilter {
                 || MultiGetAction.NAME.equals(action)
                 || ExplainAction.NAME.equals(action)
                 || TermVectorsAction.NAME.equals(action)
-                || MultiTermVectorsAction.NAME.equals(action);
+                || MultiTermVectorsAction.NAME.equals(action)
+                || ValidateQueryAction.NAME.equals(action);
         if (!documentRead
                 || threadContext.get().getTransient(LOOKUP_TRANSIENT) != null
                 || !mayTouchProtected(actionRequestMetadata.resolvedIndices())) {
             chain.proceed(task, action, request, listener);
+            return;
+        }
+        if (ValidateQueryAction.NAME.equals(action)) {
+            listener.onFailure(badRequest("validate query rewriting is not supported on ACL protected indices"));
             return;
         }
         if (MultiTermVectorsAction.NAME.equals(action)) {

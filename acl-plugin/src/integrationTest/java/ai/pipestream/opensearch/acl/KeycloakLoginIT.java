@@ -67,9 +67,10 @@ class KeycloakLoginIT {
                   "settings": { "index.protomolt.acl.enabled": true, "number_of_replicas": 0 },
                   "mappings": { "properties": {
                     "title": { "type": "text" },
-                    "acl_allow": { "type": "keyword" },
+                    "acl_allow": { "type": "keyword", "normalizer": "lowercase" },
+                    "acl_deny": { "type": "keyword", "normalizer": "lowercase" },
                     "acl_complete": { "type": "boolean" },
-                    "acl_gates": { "type": "nested", "properties": { "allow": { "type": "keyword" } } }
+                    "acl_gates": { "type": "nested", "properties": { "allow": { "type": "keyword", "normalizer": "lowercase" } } }
                   } }
                 }
                 """);

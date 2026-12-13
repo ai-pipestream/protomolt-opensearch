@@ -44,10 +44,10 @@ class GeneratedAclScaleIT {
               "settings": { "index.protomolt.acl.enabled": %s, "number_of_shards": 2, "number_of_replicas": 0 },
               "mappings": { "properties": {
                 "doc_id": { "type": "keyword" },
-                "acl_allow": { "type": "keyword" },
-                "acl_deny": { "type": "keyword" },
+                "acl_allow": { "type": "keyword", "normalizer": "lowercase" },
+                "acl_deny": { "type": "keyword", "normalizer": "lowercase" },
                 "acl_complete": { "type": "boolean" },
-                "acl_gates": { "type": "nested", "properties": { "allow": { "type": "keyword" } } }
+                "acl_gates": { "type": "nested", "properties": { "allow": { "type": "keyword", "normalizer": "lowercase" } } }
               } }
             }
             """;

@@ -92,6 +92,10 @@ public final class AclSearchFilter implements ActionFilter {
             chain.proceed(task, action, request, listener);
             return;
         }
+        if (scope.mappingRejection() != null) {
+            listener.onFailure(new OpenSearchStatusException(scope.mappingRejection(), RestStatus.BAD_REQUEST));
+            return;
+        }
         SearchSourceBuilder source = searchRequest.source() == null ? new SearchSourceBuilder() : searchRequest.source();
         String rejection;
         try {
@@ -132,11 +136,15 @@ public final class AclSearchFilter implements ActionFilter {
         for (String name : known.local().namesOfIndices(state)) {
             IndexMetadata index = state.metadata().index(name);
             if (index != null && AclSettings.INDEX_ACL_ENABLED.get(index.getSettings())) {
+                String mappingRejection = AclMappings.rejection(index, fields);
+                if (mappingRejection != null) {
+                    return new Scope(null, false, mappingRejection);
+                }
                 protectedIndices.add(name);
                 strict = strict || AclSettings.INDEX_STRICT_SCORING.get(index.getSettings());
             }
         }
-        return protectedIndices.isEmpty() ? Scope.NONE : new Scope(protectedIndices, strict);
+        return protectedIndices.isEmpty() ? Scope.NONE : new Scope(protectedIndices, strict, null);
     }
 
     private void limitRescorers(SearchSourceBuilder source) {
@@ -209,10 +217,10 @@ public final class AclSearchFilter implements ActionFilter {
      * @param protectedIndices concrete protected index names, or null when every index is treated as protected
      * @param strict whether a protected index of the search has, or may have, strict scoring on
      */
-    private record Scope(List<String> protectedIndices, boolean strict) {
+    private record Scope(List<String> protectedIndices, boolean strict, String mappingRejection) {
 
-        static final Scope ALL = new Scope(null, true);
-        static final Scope NONE = new Scope(List.of(), false);
+        static final Scope ALL = new Scope(null, true, null);
+        static final Scope NONE = new Scope(List.of(), false, null);
 
         boolean unprotected() {
             return protectedIndices != null && protectedIndices.isEmpty();

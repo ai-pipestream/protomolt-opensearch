@@ -20,10 +20,10 @@ class AclFilterPluginIT {
               "settings": { "index.protomolt.acl.enabled": %s, "number_of_replicas": 0 },
               "mappings": { "properties": {
                 "title": { "type": "text" },
-                "acl_allow": { "type": "keyword" },
-                "acl_deny": { "type": "keyword" },
+                "acl_allow": { "type": "keyword", "normalizer": "lowercase" },
+                "acl_deny": { "type": "keyword", "normalizer": "lowercase" },
                 "acl_complete": { "type": "boolean" },
-                "acl_gates": { "type": "nested", "properties": { "allow": { "type": "keyword" } } }
+                "acl_gates": { "type": "nested", "properties": { "allow": { "type": "keyword", "normalizer": "lowercase" } } }
               } }
             }
             """;
@@ -55,7 +55,7 @@ class AclFilterPluginIT {
 
         node.admin("PUT", "/_plugins/_security/api/roles/acl_reader", """
                 {"cluster_permissions":["cluster_composite_ops_ro"],
-                 "index_permissions":[{"index_patterns":["acl-docs","open-docs"],"allowed_actions":["read"]}]}
+                 "index_permissions":[{"index_patterns":["acl-docs","open-docs","acl-missing-deny","acl-mixed-case"],"allowed_actions":["read"]}]}
                 """);
         createUser("alice", "\"grp:space\",\"grp:legal\"");
         createUser("bob", "\"grp:space\",\"grp:legal\"");
@@ -341,6 +341,43 @@ class AclFilterPluginIT {
         assertThat(get.body().toString()).doesNotContain("grp:secret");
         OpenSearchNode.Response search = node.request("alice", PASSWORD, "POST", "/.protomolt-acl-principals/_search", "{}");
         assertThat(search.body().toString()).doesNotContain("grp:secret");
+    }
+
+    @Test
+    void zeroCountAggregationsAreRejected() throws Exception {
+        for (String kind : List.of("terms", "significant_terms")) {
+            String body = "{\"size\":0,\"aggs\":{\"keys\":{\"" + kind + "\":{\"field\":\"acl_allow\",\"min_doc_count\":0}}}}";
+            OpenSearchNode.Response response = node.request("alice", PASSWORD, "POST", "/acl-docs/_search", body);
+            assertThat(response.status()).as(response.body().toString()).isEqualTo(400);
+            assertThat(response.body().toString()).doesNotContain("grp:other");
+        }
+    }
+
+    @Test
+    void missingAclMappingsFailClosed() throws Exception {
+        String mapping = MAPPING.formatted("true").replace(
+                "\"acl_deny\": { \"type\": \"keyword\", \"normalizer\": \"lowercase\" },", "");
+        node.admin("PUT", "/acl-missing-deny", mapping);
+        OpenSearchNode.Response response = node.request("alice", PASSWORD, "POST", "/acl-missing-deny/_search", "{}");
+        assertThat(response.status()).as(response.body().toString()).isEqualTo(400);
+    }
+
+    @Test
+    void denyKeysAreCaseInsensitiveInSearchAndGet() throws Exception {
+        node.admin("PUT", "/acl-mixed-case", MAPPING.formatted("true"));
+        node.admin("POST", "/acl-mixed-case/_doc/mixed?refresh=true",
+                "{\"title\":\"mixed case deny\",\"acl_allow\":[\"grp:space\"],\"acl_deny\":[\"BOB\"],\"acl_complete\":true}");
+        assertThat(searchIds("bob", "/acl-mixed-case/_search", "{}")).isEmpty();
+        assertThat(node.request("bob", PASSWORD, "GET", "/acl-mixed-case/_doc/mixed", null).status()).isEqualTo(404);
+        assertThat(searchIds("alice", "/acl-mixed-case/_search", "{}")).containsExactly("mixed");
+    }
+
+    @Test
+    void validateQueryRewritingIsRejected() throws Exception {
+        OpenSearchNode.Response response = node.request(OpenSearchNode.ADMIN, OpenSearchNode.ADMIN_PASSWORD,
+                "POST", "/acl-docs/_validate/query?rewrite=true",
+                "{\"query\":{\"prefix\":{\"body\":{\"value\":\"sec\",\"rewrite\":\"scoring_boolean\"}}}}");
+        assertThat(response.status()).as(response.body().toString()).isEqualTo(400);
     }
 }
 

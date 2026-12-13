@@ -33,8 +33,10 @@ class ScoreStatisticsIT {
               "mappings": { "properties": {
                 "body": { "type": "text" },
                 "tag": { "type": "keyword" },
-                "acl_allow": { "type": "keyword" },
-                "acl_complete": { "type": "boolean" }
+                "acl_allow": { "type": "keyword", "normalizer": "lowercase" },
+                "acl_deny": { "type": "keyword", "normalizer": "lowercase" },
+                "acl_complete": { "type": "boolean" },
+                "acl_gates": { "type": "nested", "properties": { "allow": { "type": "keyword", "normalizer": "lowercase" } } }
               } }
             }
             """;

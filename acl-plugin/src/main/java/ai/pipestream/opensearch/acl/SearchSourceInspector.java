@@ -84,6 +84,11 @@ final class SearchSourceInspector {
                         }
                     }
                     case VALUE_STRING -> rejection = text(parser, field, parents.peek(), strict, storedScripts, depth);
+                    case VALUE_NUMBER -> {
+                        if (field.equals("min_doc_count") && parser.doubleValue() == 0.0) {
+                            rejection = "min_doc_count 0 is not supported on ACL protected indices";
+                        }
+                    }
                     default -> {
                     }
                 }

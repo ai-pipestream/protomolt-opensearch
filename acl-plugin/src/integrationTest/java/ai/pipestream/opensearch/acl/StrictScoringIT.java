@@ -48,10 +48,10 @@ class StrictScoringIT {
                 "body": { "type": "text" },
                 "tag": { "type": "keyword" },
                 "sections": { "type": "nested", "properties": { "text": { "type": "text" } } },
-                "acl_allow": { "type": "keyword" },
-                "acl_deny": { "type": "keyword" },
+                "acl_allow": { "type": "keyword", "normalizer": "lowercase" },
+                "acl_deny": { "type": "keyword", "normalizer": "lowercase" },
                 "acl_complete": { "type": "boolean" },
-                "acl_gates": { "type": "nested", "properties": { "allow": { "type": "keyword" } } }
+                "acl_gates": { "type": "nested", "properties": { "allow": { "type": "keyword", "normalizer": "lowercase" } } }
               } }
             }
             """;
